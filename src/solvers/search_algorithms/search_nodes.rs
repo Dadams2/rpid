@@ -3,12 +3,14 @@
 mod cost_node;
 mod dual_bound_node;
 mod id_tree;
+mod partial_expansion_node;
 mod state_registry;
 
 pub use crate::dp::DpMut;
 pub use cost_node::CostNode;
 pub use dual_bound_node::DualBoundNode;
 pub use id_tree::IdTree;
+pub use partial_expansion_node::PartialExpansionNode;
 pub use state_registry::{InsertionResult, StateRegistry};
 
 /// Trait for search nodes.
