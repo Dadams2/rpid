@@ -108,6 +108,18 @@ where
         }
     }
 
+    /// Inserts a pre-existing node directly into the beam without registry interaction.
+    ///
+    /// The caller must ensure the beam does not exceed its capacity.
+    /// Used to pre-populate the initial beam from an external A* frontier.
+    pub fn push_unchecked(&mut self, node: Rc<N>) {
+        if !node.is_closed() {
+            debug_assert!(self.size < self.beam_width);
+            self.queue.push(Reverse(node));
+            self.size += 1;
+        }
+    }
+
     /// Inserts the given node into the beam.
     pub fn insert(
         &mut self,
@@ -236,6 +248,262 @@ where
     let mut primal_bound = parameters.search_parameters.primal_bound;
     let mut is_pruned = false;
     let mut removed_dual_bound = None;
+    let mut layer_index = 0;
+
+    while !current_beam.is_empty() {
+        let mut layer_dual_bound = removed_dual_bound;
+
+        for node in current_beam.drain() {
+            if timer.check_time_limit() {
+                if !quiet {
+                    println!("Time limit reached.");
+                }
+
+                solution.time = timer.get_elapsed_time();
+                solution.is_time_limit_reached = true;
+
+                return solution;
+            }
+
+            if let (Some(dual_bound), Some(primal_bound)) = (node.get_bound(dp), primal_bound) {
+                if !dp.is_better_cost(dual_bound, primal_bound) {
+                    continue;
+                }
+            }
+
+            if let Some((solution_cost, transitions)) = solution_checker(dp, &node) {
+                if primal_bound.is_none_or(|bound| dp.is_better_cost(solution_cost, bound)) {
+                    primal_bound = Some(solution_cost);
+                    solution.cost = Some(solution_cost);
+                    solution.transitions = transitions;
+
+                    dp.notify_primal_bound(solution_cost);
+
+                    if !quiet {
+                        println!(
+                            "New primal bound: {solution_cost}, expanded: {expanded}, generated: {generated}, elapsed time: {time}s.",
+                            solution_cost = solution_cost,
+                            expanded = solution.expanded,
+                            generated = solution.generated,
+                            time = timer.get_elapsed_time()
+                        );
+                    }
+                }
+
+                continue;
+            }
+
+            let state = node.get_state(dp);
+            let cost = node.get_cost(dp);
+            dp.get_successors(state, &mut successors);
+
+            successors
+                .drain(..)
+                .for_each(|(successor_state, weight, transition)| {
+                    let successor_cost = dp.combine_cost_weights(cost, weight);
+
+                    if let Some(successor_node) = node_constructor(
+                        dp,
+                        successor_state,
+                        successor_cost,
+                        transition,
+                        &node,
+                        primal_bound,
+                    ) {
+                        let successor_bound = successor_node.get_bound(dp);
+                        let result = next_beam.insert(dp, successor_node, &mut registry);
+
+                        if !is_pruned && (result.is_pruned || result.removed.is_some()) {
+                            is_pruned = true;
+                        }
+
+                        if let Some(bound) = successor_bound {
+                            if layer_dual_bound
+                                .is_none_or(|layer_bound| dp.is_better_cost(bound, layer_bound))
+                            {
+                                layer_dual_bound = Some(bound);
+                            }
+
+                            if result.is_pruned
+                                && removed_dual_bound.is_none_or(|removed_bound| {
+                                    dp.is_better_cost(bound, removed_bound)
+                                })
+                            {
+                                removed_dual_bound = Some(bound);
+                            }
+                        }
+
+                        if let Some(bound) =
+                            result.removed.and_then(|removed| removed.get_bound(dp))
+                        {
+                            if removed_dual_bound
+                                .is_none_or(|removed_bound| dp.is_better_cost(bound, removed_bound))
+                            {
+                                removed_dual_bound = Some(bound);
+                            }
+                        }
+
+                        if result.is_newly_registered {
+                            solution.generated += 1;
+                        }
+                    }
+                });
+
+            solution.expanded += 1;
+
+            if expansion_limit.is_some_and(|limit| solution.expanded >= limit) {
+                if !quiet {
+                    println!("Expansion limit reached.");
+                }
+
+                solution.is_expansion_limit_reached = true;
+                solution.time = timer.get_elapsed_time();
+
+                return solution;
+            }
+        }
+
+        if !quiet {
+            println!(
+                "Layer: {layer_index}, expanded: {expanded}, generated: {generated}, elapsed time: {time}s",
+                expanded = solution.expanded,
+                generated = solution.generated,
+                time = timer.get_elapsed_time()
+            );
+        }
+
+        if let Some(bound) = layer_dual_bound {
+            if primal_bound.is_some_and(|primal_bound| dp.is_better_cost(primal_bound, bound)) {
+                solution.best_bound = primal_bound;
+                solution.is_optimal = solution.cost.is_some();
+                solution.is_infeasible = solution.cost.is_none();
+                solution.time = timer.get_elapsed_time();
+
+                return solution;
+            } else if solution
+                .best_bound
+                .is_none_or(|best_bound| dp.is_better_cost(best_bound, bound))
+            {
+                solution.best_bound = Some(bound);
+
+                if !quiet {
+                    println!("New dual bound: {bound}");
+                }
+            }
+        }
+
+        if solution.cost.is_some() {
+            if solution.cost == solution.best_bound || (!is_pruned && next_beam.is_empty()) {
+                solution.is_optimal = true;
+                solution.best_bound = solution.cost;
+            }
+
+            solution.time = timer.get_elapsed_time();
+
+            return solution;
+        }
+
+        mem::swap(&mut current_beam, &mut next_beam);
+
+        if !parameters.keep_all_layers {
+            registry.clear();
+        }
+
+        layer_index += 1;
+    }
+
+    if !is_pruned {
+        solution.is_infeasible = true;
+        solution.best_bound = None;
+    }
+
+    solution.time = timer.get_elapsed_time();
+
+    solution
+}
+
+/// Performs beam search starting from a pre-built frontier instead of a single root node.
+///
+/// Seeds the first beam layer with up to `beam_width` of the best nodes from `frontier`
+/// (by natural `Ord` ordering). This is the multi-root entry point used by A*+CABS after
+/// the A* phase: the A* open list becomes the starting beam rather than re-expanding from
+/// the root.
+///
+/// `node_constructor` and `solution_checker` have the same semantics as in [`beam_search`].
+pub fn beam_search_from_frontier<D, S, C, L, K, N, F, G>(
+    dp: &mut D,
+    frontier: impl IntoIterator<Item = Rc<N>>,
+    mut node_constructor: F,
+    mut solution_checker: G,
+    parameters: &BeamSearchParameters<C>,
+) -> Solution<C, L>
+where
+    D: DpMut<State = S, CostType = C, Label = L> + Dominance<State = S, Key = K>,
+    C: Ord + Copy + Display,
+    L: Copy,
+    K: Hash + Eq,
+    N: Ord + SearchNode<DpData = D, State = S, CostType = C, Label = L>,
+    F: FnMut(&mut D, S, C, L, &N, Option<C>) -> Option<N>,
+    G: FnMut(&mut D, &N) -> Option<(C, Vec<L>)>,
+{
+    let timer = parameters
+        .search_parameters
+        .time_limit
+        .map(Timer::with_time_limit)
+        .unwrap_or_default();
+    let quiet = parameters.search_parameters.quiet;
+    let expansion_limit = parameters.search_parameters.expansion_limit;
+
+    // Collect all open frontier nodes into a max-heap (best node = highest priority = pops first).
+    let mut all_frontier: BinaryHeap<Rc<N>> = frontier
+        .into_iter()
+        .filter(|n| !n.is_closed())
+        .collect();
+
+    let n_initial = all_frontier.len().min(parameters.beam_width);
+    let mut current_beam = Beam::new(parameters.beam_width);
+    let mut registry = parameters
+        .search_parameters
+        .initial_registry_capacity
+        .map(StateRegistry::with_capacity)
+        .unwrap_or(StateRegistry::with_capacity(parameters.beam_width.max(n_initial)));
+
+    // Track dual bounds for frontier nodes that exceed beam_width (treated as removed).
+    let mut removed_dual_bound = None;
+
+    // Seed the initial beam with the best beam_width frontier nodes.
+    for _ in 0..n_initial {
+        if let Some(node) = all_frontier.pop() {
+            current_beam.push_unchecked(node);
+        }
+    }
+
+    // Remaining frontier nodes are "pruned" — record their bounds.
+    for node in &all_frontier {
+        if let Some(bound) = node.get_bound(dp) {
+            if removed_dual_bound.is_none_or(|b| dp.is_better_cost(bound, b)) {
+                removed_dual_bound = Some(bound);
+            }
+        }
+    }
+
+    let mut solution = Solution {
+        best_bound: parameters.search_parameters.dual_bound,
+        generated: n_initial,
+        ..Solution::default()
+    };
+
+    if current_beam.is_empty() {
+        solution.is_infeasible = true;
+        solution.time = timer.get_elapsed_time();
+        return solution;
+    }
+
+    let mut next_beam = Beam::new(parameters.beam_width);
+    let mut successors = Vec::new();
+    let mut primal_bound = parameters.search_parameters.primal_bound;
+    // is_pruned is true if any frontier node was dropped due to beam_width cap.
+    let mut is_pruned = !all_frontier.is_empty();
     let mut layer_index = 0;
 
     while !current_beam.is_empty() {

@@ -3,12 +3,14 @@
 mod cost_node;
 mod dual_bound_node;
 mod id_tree;
+mod partial_expansion_node;
 mod state_registry;
 
 pub use crate::dp::DpMut;
 pub use cost_node::CostNode;
 pub use dual_bound_node::DualBoundNode;
 pub use id_tree::IdTree;
+pub use partial_expansion_node::PartialExpansionNode;
 pub use state_registry::{InsertionResult, StateRegistry};
 
 /// Trait for search nodes.
@@ -39,6 +41,12 @@ pub trait SearchNode: Sized {
 
     /// Closes the node.
     fn close(&self);
+
+    /// Reopens a previously closed node so it can be used again.
+    ///
+    /// This is used by A*+CABS to reuse frontier nodes across beam-width iterations
+    /// without discarding the A*-phase work.
+    fn reopen(&self) {}
 
     /// Returns the transitions to reach the node.
     fn get_transitions(&self, dp: &Self::DpData) -> Vec<Self::Label>;

@@ -184,6 +184,10 @@ where
         self.closed.set(true);
     }
 
+    fn reopen(&self) {
+        self.closed.set(false);
+    }
+
     fn get_transitions(&self, _: &D) -> Vec<L> {
         self.transition_tree.get_path()
     }
