@@ -138,6 +138,36 @@ where
         }
     }
 
+    /// Inserts an already allocated node into the registry if it is not dominated.
+    pub fn insert_rc_if_not_dominated(&mut self, dp: &mut D, node: Rc<N>) -> InsertionResult<N> {
+        match self.map.entry(dp.get_key(node.get_state(dp))) {
+            Entry::Occupied(entry) => {
+                let list = entry.into_mut();
+                let result =
+                    Self::remove_dominated(list, dp, node.get_state(dp), node.get_cost(dp));
+
+                if let Some(result) = result {
+                    list.push(node.clone());
+
+                    InsertionResult {
+                        inserted: Some(node),
+                        dominated: result.dominated,
+                    }
+                } else {
+                    InsertionResult::default()
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(SmallVec::from_vec(vec![node.clone()]));
+
+                InsertionResult {
+                    inserted: Some(node),
+                    dominated: SmallVec::default(),
+                }
+            }
+        }
+    }
+
     /// Inserts a node created from a state and a cost by a constructor into the registry if it is not dominated by any other node.
     ///
     /// The constructor may use the information of a node that has the same state as the new node.

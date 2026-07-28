@@ -21,12 +21,16 @@ pub struct Beam<N> {
 /// Result of the beam insertion.
 #[derive(Debug, Clone)]
 pub struct BeamInsertionResult<N> {
+    /// The registered node corresponding to the insertion attempt.
+    pub inserted: Option<Rc<N>>,
     /// The given node is inserted into the beam.
     pub is_inserted: bool,
     /// The given node is newly registered to the state registry.
     pub is_newly_registered: bool,
     /// The given node is not inserted into the beam due to the beam width.
     pub is_pruned: bool,
+    /// A node deferred because it could not fit into the beam.
+    pub deferred: Option<Rc<N>>,
     /// A node dominated by the given node.
     pub dominated: SmallVec<[Rc<N>; 1]>,
     /// A node removed from the beam.
@@ -128,9 +132,11 @@ where
         registry: &mut StateRegistry<K, N>,
     ) -> BeamInsertionResult<N> {
         let mut result = BeamInsertionResult {
+            inserted: None,
             is_inserted: false,
             is_newly_registered: false,
             is_pruned: false,
+            deferred: None,
             dominated: SmallVec::default(),
             removed: None,
         };
@@ -153,6 +159,8 @@ where
                     result.is_newly_registered = true;
                 }
 
+                result.inserted = Some(node.clone());
+
                 if self.size == self.beam_width {
                     result.removed = self.pop();
                 }
@@ -163,10 +171,12 @@ where
                     result.is_inserted = true;
                 } else {
                     result.is_pruned = true;
+                    result.deferred = Some(node);
                 }
             }
         } else {
             result.is_pruned = true;
+            result.deferred = Some(Rc::new(node));
         }
 
         result
@@ -785,8 +795,10 @@ mod tests {
         let node = MockNode(4, 6, Cell::new(false), vec![]);
         let result = beam.insert(&mut dp, node, &mut registry);
         assert!(result.is_inserted);
+        assert!(result.inserted.is_some());
         assert!(result.is_newly_registered);
         assert!(!result.is_pruned);
+        assert!(result.deferred.is_none());
         assert_eq!(result.dominated.len(), 0);
         assert!(result.removed.is_none());
         assert!(!beam.is_empty());
@@ -795,8 +807,10 @@ mod tests {
         let node = MockNode(4, 8, Cell::new(false), vec![]);
         let result = beam.insert(&mut dp, node, &mut registry);
         assert!(!result.is_inserted);
+        assert!(result.inserted.is_none());
         assert!(!result.is_newly_registered);
         assert!(!result.is_pruned);
+        assert!(result.deferred.is_none());
         assert_eq!(result.dominated.len(), 0);
         assert!(result.removed.is_none());
         assert!(!beam.is_empty());
@@ -805,8 +819,10 @@ mod tests {
         let node = MockNode(2, 2, Cell::new(false), vec![]);
         let result = beam.insert(&mut dp, node, &mut registry);
         assert!(result.is_inserted);
+        assert!(result.inserted.is_some());
         assert!(result.is_newly_registered);
         assert!(!result.is_pruned);
+        assert!(result.deferred.is_none());
         assert_eq!(result.dominated.len(), 0);
         assert!(result.removed.is_none());
         assert!(!beam.is_empty());
@@ -815,8 +831,10 @@ mod tests {
         let node = MockNode(4, 4, Cell::new(false), vec![]);
         let result = beam.insert(&mut dp, node, &mut registry);
         assert!(result.is_inserted);
+        assert!(result.inserted.is_some());
         assert!(!result.is_newly_registered);
         assert!(!result.is_pruned);
+        assert!(result.deferred.is_none());
         assert_eq!(result.dominated.len(), 1);
         let dominated = result.dominated.first().unwrap();
         assert_eq!(dominated.get_state(&dp), &4);
@@ -829,8 +847,10 @@ mod tests {
         let node = MockNode(5, 5, Cell::new(false), vec![]);
         let result = beam.insert(&mut dp, node, &mut registry);
         assert!(!result.is_inserted);
+        assert!(result.inserted.is_none());
         assert!(!result.is_newly_registered);
         assert!(result.is_pruned);
+        assert!(result.deferred.is_some());
         assert_eq!(result.dominated.len(), 0);
         assert!(result.removed.is_none());
         assert!(!beam.is_empty());
@@ -839,8 +859,10 @@ mod tests {
         let node = MockNode(3, 3, Cell::new(false), vec![]);
         let result = beam.insert(&mut dp, node, &mut registry);
         assert!(result.is_inserted);
+        assert!(result.inserted.is_some());
         assert!(result.is_newly_registered);
         assert!(!result.is_pruned);
+        assert!(result.deferred.is_none());
         assert_eq!(result.dominated.len(), 0);
         assert!(result.removed.is_some());
         let removed = result.removed.unwrap();

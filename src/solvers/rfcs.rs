@@ -1,5 +1,5 @@
 use super::search_algorithms::RfcsParameters;
-use crate::solvers::search_algorithms::{self, CostNode, DualBoundNode, RetainedFrontierContourSearch, SearchNode};
+use crate::solvers::search_algorithms::{CostNode, DualBoundNode, RetainedFrontierContourSearch, SearchNode};
 use crate::solvers::{Search, SearchParameters};
 use crate::{BoundMut, Dominance, DpMut};
 use num_traits::Signed;
@@ -36,16 +36,6 @@ where
         };
     let solution_checker =
         |dp: &mut _, node: &DualBoundNode<_, _, _, _>| node.check_solution(dp);
-    let beam_search_closure =
-        move |dp: &mut _, frontier, beam_params: &_| {
-            search_algorithms::beam_search_from_frontier(
-                dp,
-                frontier,
-                node_constructor,
-                solution_checker,
-                beam_params,
-            )
-        };
 
     parameters.update_bounds(&dp);
 
@@ -54,7 +44,6 @@ where
         root_node_constructor,
         node_constructor,
         solution_checker,
-        beam_search_closure,
         parameters,
         rfcs_parameters,
     )
@@ -88,23 +77,12 @@ where
             Some(parent.create_child(dp, state, cost, transition))
         };
     let solution_checker = |dp: &mut _, node: &CostNode<_, _, _, _>| node.check_solution(dp);
-    let beam_search_closure =
-        move |dp: &mut _, frontier, beam_params: &_| {
-            search_algorithms::beam_search_from_frontier(
-                dp,
-                frontier,
-                node_constructor,
-                solution_checker,
-                beam_params,
-            )
-        };
 
     RetainedFrontierContourSearch::new(
         dp,
         root_node_constructor,
         node_constructor,
         solution_checker,
-        beam_search_closure,
         parameters,
         rfcs_parameters,
     )
